@@ -23,6 +23,7 @@ const STATE = {
   alertThresholdSeconds: CONFIG.DEFAULT_ALERT_THRESHOLD_SECONDS,
   students: [],
   activeBuses: [],
+  busStatuses: {}, // { [busName]: 'On Deck' | 'Loading Now' | string }
   mruBuses: [],
   busInputSlots: Array(CONFIG.INITIAL_BUS_SLOTS).fill(''),
   busSlotsDirty: false,
@@ -344,9 +345,59 @@ async function fetchLatestState() {
   }
 }
 
+function normalizeBusStatus(rawStatus) {
+  const val = String(rawStatus || '').trim();
+  if (!val) return 'On Deck';
+  if (val.toLowerCase() === 'loading now') return 'Loading Now';
+  if (val.toLowerCase() === 'on deck') return 'On Deck';
+  return val;
+}
+
+function getBusStatus(busName) {
+  const key = String(busName || '').trim();
+  if (!key) return 'On Deck';
+  return normalizeBusStatus(STATE.busStatuses[key]);
+}
+
+function syncBusStatusesFromServer(rawStatuses, activeBuses) {
+  const nextStatuses = {};
+
+  if (Array.isArray(rawStatuses)) {
+    activeBuses.forEach((bus, idx) => {
+      const key = String(bus || '').trim();
+      if (key) {
+        nextStatuses[key] = normalizeBusStatus(rawStatuses[idx]);
+      }
+    });
+  } else if (rawStatuses && typeof rawStatuses === 'object') {
+    Object.keys(rawStatuses).forEach((busKey) => {
+      const key = String(busKey || '').trim();
+      if (key) {
+        nextStatuses[key] = normalizeBusStatus(rawStatuses[busKey]);
+      }
+    });
+    activeBuses.forEach((bus) => {
+      const key = String(bus || '').trim();
+      if (key && !nextStatuses[key]) {
+        nextStatuses[key] = 'On Deck';
+      }
+    });
+  } else {
+    activeBuses.forEach((bus) => {
+      const key = String(bus || '').trim();
+      if (key) {
+        nextStatuses[key] = normalizeBusStatus(STATE.busStatuses[key]);
+      }
+    });
+  }
+
+  STATE.busStatuses = nextStatuses;
+}
+
 function applyServerState(data, { preserveMruOrder = false } = {}) {
   STATE.students = Array.isArray(data.students) ? data.students : [];
   STATE.activeBuses = Array.isArray(data.activeBuses) ? data.activeBuses : [];
+  syncBusStatusesFromServer(data.busStatuses, STATE.activeBuses);
 
   const serverMru = Array.isArray(data.mruBuses) ? data.mruBuses : [];
   if (preserveMruOrder && STATE.mruBuses.length > 0) {
@@ -509,6 +560,20 @@ async function flushBusSyncQueue() {
   }
 }
 
+function waitForBusSyncIdle(timeoutMs = 5000) {
+  return new Promise((resolve) => {
+    const start = Date.now();
+    const check = () => {
+      if (!STATE.busSyncInFlight || Date.now() - start >= timeoutMs) {
+        resolve();
+      } else {
+        setTimeout(check, 50);
+      }
+    };
+    check();
+  });
+}
+
 async function flushRetryQueue() {
   if (STATE.busSyncPending !== null && !STATE.busSyncInFlight && !STATE.busSyncDebounceTimer) {
     flushBusSyncQueue();
@@ -556,6 +621,13 @@ function commitBusSlots({ reorderMru = false } = {}) {
   const cleaned = STATE.busInputSlots.map((s) => s.trim()).filter(Boolean);
   STATE.activeBuses = cleaned;
 
+  // Preserve existing Column C statuses for buses still active; default new buses to 'On Deck'
+  const nextStatuses = {};
+  cleaned.forEach((bus) => {
+    nextStatuses[bus] = normalizeBusStatus(STATE.busStatuses[bus]);
+  });
+  STATE.busStatuses = nextStatuses;
+
   if (reorderMru) {
     // When explicitly saving typed buses, prepend any new or saved entries to MRU
     const nextMru = [];
@@ -579,6 +651,41 @@ function commitBusSlots({ reorderMru = false } = {}) {
   queueBusSync(cleaned);
 }
 
+async function toggleBusStatus(busName) {
+  const trimmed = String(busName || '').trim();
+  if (!trimmed) return;
+
+  const currentStatus = getBusStatus(trimmed);
+  const nextStatus = currentStatus === 'Loading Now' ? 'On Deck' : 'Loading Now';
+
+  // Bump mutationVersion immediately so any in-flight poll or saveBuses response
+  // does not overwrite this optimistic toggle
+  STATE.mutationVersion++;
+  STATE.busStatuses[trimmed] = nextStatus;
+  renderBusesScreen(true);
+
+  if (STATE.isDemoMode) {
+    return;
+  }
+
+  // Ensure any debounced/pending bus list write finishes first so the bus exists in Col A
+  if (STATE.busSyncDebounceTimer) {
+    clearTimeout(STATE.busSyncDebounceTimer);
+    STATE.busSyncDebounceTimer = null;
+  }
+  if (STATE.busSyncPending !== null && !STATE.busSyncInFlight) {
+    await flushBusSyncQueue();
+  } else if (STATE.busSyncInFlight) {
+    await waitForBusSyncIdle();
+  }
+
+  sendMutation({
+    action: 'updateBusStatus',
+    bus: trimmed,
+    status: nextStatus
+  });
+}
+
 function renderBusesScreen(force = false) {
   const slotsContainer = document.getElementById('bus-slots-container');
   const mruContainer = document.getElementById('bus-mru-list');
@@ -591,6 +698,7 @@ function renderBusesScreen(force = false) {
   const renderKey = JSON.stringify({
     layout: STATE.layoutMode,
     slots: STATE.busInputSlots,
+    statuses: STATE.busStatuses,
     mru: STATE.mruBuses
   });
 
@@ -606,6 +714,9 @@ function renderBusesScreen(force = false) {
   slotsContainer.innerHTML = '';
 
   STATE.busInputSlots.forEach((val, idx) => {
+    const group = document.createElement('div');
+    group.className = 'bus-slot-group';
+
     const row = document.createElement('div');
     row.className = 'bus-slot-row';
 
@@ -645,7 +756,42 @@ function renderBusesScreen(force = false) {
     });
 
     row.append(num, input, clearBtn);
-    slotsContainer.appendChild(row);
+    group.appendChild(row);
+
+    // Attach Column C status toggle switch to the right-hand side of populated bus slots
+    const trimmedVal = val.trim();
+    if (trimmedVal) {
+      const status = getBusStatus(trimmedVal);
+      const isLoadingNow = status === 'Loading Now';
+
+      const toggleBtn = document.createElement('button');
+      toggleBtn.type = 'button';
+      toggleBtn.className = `bus-status-toggle ${isLoadingNow ? 'is-loading loading-now' : 'on-deck'}`;
+      toggleBtn.setAttribute('role', 'switch');
+      toggleBtn.setAttribute('aria-checked', String(isLoadingNow));
+      toggleBtn.setAttribute('aria-pressed', String(isLoadingNow));
+      toggleBtn.dataset.status = status;
+      toggleBtn.textContent = status;
+      toggleBtn.title = isLoadingNow
+        ? 'Currently Loading Now — click to switch back to On Deck'
+        : `Currently ${status} — click to switch to Loading Now`;
+
+      toggleBtn.addEventListener('click', () => {
+        const currentBusName = (STATE.busInputSlots[idx] || '').trim();
+        if (!currentBusName) return;
+
+        if (STATE.busSlotsDirty) {
+          STATE.busSlotsDirty = false;
+          commitBusSlots({ reorderMru: true });
+        }
+
+        toggleBusStatus(currentBusName);
+      });
+
+      group.appendChild(toggleBtn);
+    }
+
+    slotsContainer.appendChild(group);
   });
 
   // Render Recent Buses/Transportation Checklist (Column B)
@@ -1460,6 +1606,10 @@ function loadDemoData() {
   const isoAgo = (sec) => new Date(now - sec * 1000).toISOString();
 
   STATE.activeBuses = ['74-GYM', '81-CAFE'];
+  STATE.busStatuses = {
+    '74-GYM': 'On Deck',
+    '81-CAFE': 'Loading Now'
+  };
   STATE.mruBuses = [
     '74-GYM', '81-CAFE', '77-SPANISH/O204', '78-DESIGN/RED Maker',
     'Reign- Valet', '76-CAFE', 'AC-pk/k-ART', '82-GYM'
