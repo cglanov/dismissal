@@ -679,11 +679,11 @@ async function toggleBusStatus(busName) {
     await waitForBusSyncIdle();
   }
 
-  sendMutation({
-    action: 'updateBusStatus',
-    bus: trimmed,
-    status: nextStatus
-  });
+sendMutation({
+  action: 'updateBusStatus',
+  busName: trimmed, // Changed 'bus' to 'busName'
+  status: nextStatus
+});
 }
 
 function renderBusesScreen(force = false) {
