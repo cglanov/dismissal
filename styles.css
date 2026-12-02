@@ -1072,10 +1072,10 @@ body[data-layout="mobile"] .student-btn {
   flex: 1;
 }
 
-/* Top-Left: Column B ('last') in BOLD BLACK text */
+/* Top-Left: Column B ('last') */
 .student-last {
-  font-size: 0.94rem;
-  font-weight: 800;
+  font-size: 0.80rem;
+  font-weight: 600;
   color: #000000;
   line-height: 1.15;
   white-space: nowrap;
@@ -1083,10 +1083,10 @@ body[data-layout="mobile"] .student-btn {
   text-overflow: ellipsis;
 }
 
-/* Bottom-Left: Column A ('first') in WHITE text */
+/* Bottom-Left: Column A ('first') */
 .student-first {
-  font-size: 0.84rem;
-  font-weight: 600;
+  font-size: 1.05rem;
+  font-weight: 800;
   color: #ffffff;
   line-height: 1.2;
   margin-top: 2px;
