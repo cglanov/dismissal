@@ -990,12 +990,13 @@ function renderNameEntryScreen() {
   const targetStatus = isValet ? 'Needed at Valet' : 'Needed at Pick Up Door';
   const otherNeededStatus = isValet ? 'Needed at Pick Up Door' : 'Needed at Valet';
 
-  // Prune any selected IDs that are no longer in Zone A (e.g., already moved to targetStatus)
+  // 1. Include targetStatus in eligible IDs for selection pruning
   const eligibleIds = new Set(
     STATE.students
       .filter(
         (st) =>
           st.status === 'waiting' ||
+          st.status === targetStatus ||
           st.status === otherNeededStatus ||
           st.status === 'Left the Building'
       )
@@ -1016,23 +1017,31 @@ function renderNameEntryScreen() {
     );
   };
 
-  // Group 1 (Top, no header): 'waiting'
+  // Group 1: 'waiting' (Top, no header)
   const waitingStudents = STATE.students
     .filter((st) => st.status === 'waiting' && matchesQuery(st))
     .sort(compareStudentsByLastThenFirst);
 
-  // Group 2 (Middle, header = otherNeededStatus)
+  // Group 2: Current Exit Queue (e.g. "Needed at Valet" on Valet screen)
+  const targetNeededStudents = STATE.students
+    .filter((st) => st.status === targetStatus && matchesQuery(st))
+    .sort(compareStudentsByLastThenFirst);
+
+  // Group 3: Opposite Exit Queue (e.g. "Needed at Pick Up Door" on Valet screen)
   const otherNeededStudents = STATE.students
     .filter((st) => st.status === otherNeededStatus && matchesQuery(st))
     .sort(compareStudentsByLastThenFirst);
 
-  // Group 3 (Bottom, header = 'Left the Building')
+  // Group 4: 'Left the Building' (Bottom)
   const leftStudents = STATE.students
     .filter((st) => st.status === 'Left the Building' && matchesQuery(st))
     .sort(compareStudentsByLastThenFirst);
 
   const totalShown =
-    waitingStudents.length + otherNeededStudents.length + leftStudents.length;
+    waitingStudents.length +
+    targetNeededStudents.length +
+    otherNeededStudents.length +
+    leftStudents.length;
 
   document.getElementById('ne-waiting-count').textContent = totalShown;
   document.getElementById('ne-selected-count').textContent = STATE.selectedWaitingIds.size;
@@ -1067,6 +1076,10 @@ function renderNameEntryScreen() {
     waitingGrid.innerHTML = '<div class="empty-state">No students match your search.</div>';
   } else {
     appendStudentGroup(waitingStudents);
+    appendStudentGroup(targetNeededStudents, {
+      headingText: targetStatus,
+      extraBaseClass: 'ne-target-needed'
+    });
     appendStudentGroup(otherNeededStudents, {
       headingText: otherNeededStatus,
       extraBaseClass: 'ne-other-needed'
@@ -1726,3 +1739,4 @@ function loadDemoData() {
   ];
   syncBusSlotsFromState();
 }
+```[cite: 1]
