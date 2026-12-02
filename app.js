@@ -990,7 +990,7 @@ function renderNameEntryScreen() {
   const targetStatus = isValet ? 'Needed at Valet' : 'Needed at Pick Up Door';
   const otherNeededStatus = isValet ? 'Needed at Pick Up Door' : 'Needed at Valet';
 
-  // 1. Include targetStatus in eligible IDs for selection pruning
+  // Include targetStatus in eligible IDs so selection pruning preserves all 4 Zone A groups
   const eligibleIds = new Set(
     STATE.students
       .filter(
@@ -1017,22 +1017,22 @@ function renderNameEntryScreen() {
     );
   };
 
-  // Group 1: 'waiting' (Top, no header)
+  // Group 1 (Top, no header): 'waiting'
   const waitingStudents = STATE.students
     .filter((st) => st.status === 'waiting' && matchesQuery(st))
     .sort(compareStudentsByLastThenFirst);
 
-  // Group 2: Current Exit Queue (e.g. "Needed at Valet" on Valet screen)
+  // Group 2 (Below waiting): Current Exit Queue ("Needed at Valet" or "Needed at Pick Up Door")
   const targetNeededStudents = STATE.students
     .filter((st) => st.status === targetStatus && matchesQuery(st))
     .sort(compareStudentsByLastThenFirst);
 
-  // Group 3: Opposite Exit Queue (e.g. "Needed at Pick Up Door" on Valet screen)
+  // Group 3 (Below current exit queue): Opposite Exit Queue
   const otherNeededStudents = STATE.students
     .filter((st) => st.status === otherNeededStatus && matchesQuery(st))
     .sort(compareStudentsByLastThenFirst);
 
-  // Group 4: 'Left the Building' (Bottom)
+  // Group 4 (Bottom): 'Left the Building'
   const leftStudents = STATE.students
     .filter((st) => st.status === 'Left the Building' && matchesQuery(st))
     .sort(compareStudentsByLastThenFirst);
