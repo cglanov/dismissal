@@ -10,6 +10,8 @@ const CONFIG = {
   POLL_INTERVAL_MS: 3500, // 3.5s polling (<50 concurrent clients hit GAS 3s cache)
   DEFAULT_ALERT_THRESHOLD_SECONDS: 600, // 10 minutes
   INITIAL_BUS_SLOTS: 12,
+  LONG_PRESS_DURATION_MS: 500,
+  LONG_PRESS_MOVE_THRESHOLD_PX: 10,
   STORAGE_AUTH_KEY: 'sdms_auth_expires_at',
   STORAGE_LAYOUT_KEY: 'sdms_layout_override'
 };
@@ -32,6 +34,7 @@ const STATE = {
   searchQueryWaiting: '',
   searchQueryCheckout: '',
   activeModalStudentRow: null,
+  suppressWaitingClickRow: null,
   retryQueue: [],
   inFlightMutations: 0,
   mutationVersion: 0,
@@ -895,6 +898,91 @@ function bindNameEntryEvents() {
     renderAll();
     sendMutation({ action: 'updateStudents', updates });
   });
+
+  const waitingGrid = document.getElementById('ne-waiting-grid');
+  let longPressTimer = null;
+  let longPressPointerId = null;
+  let longPressStartX = 0;
+  let longPressStartY = 0;
+
+  const cancelLongPress = () => {
+    if (longPressTimer !== null) {
+      clearTimeout(longPressTimer);
+      longPressTimer = null;
+    }
+    longPressPointerId = null;
+  };
+
+  waitingGrid.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const btn = e.target.closest('.student-btn[data-row-index]');
+    if (!btn) return;
+
+    cancelLongPress();
+    STATE.suppressWaitingClickRow = null;
+
+    const rowIndex = Number(btn.dataset.rowIndex);
+    longPressPointerId = e.pointerId;
+    longPressStartX = e.clientX;
+    longPressStartY = e.clientY;
+
+    longPressTimer = setTimeout(() => {
+      longPressTimer = null;
+      longPressPointerId = null;
+      STATE.suppressWaitingClickRow = rowIndex;
+      if (navigator.vibrate) {
+        navigator.vibrate(20);
+      }
+      openStudentDetailModal(rowIndex);
+    }, CONFIG.LONG_PRESS_DURATION_MS);
+  });
+
+  window.addEventListener('pointermove', (e) => {
+    if (longPressTimer === null || e.pointerId !== longPressPointerId) return;
+    const dist = Math.hypot(e.clientX - longPressStartX, e.clientY - longPressStartY);
+    if (dist > CONFIG.LONG_PRESS_MOVE_THRESHOLD_PX) {
+      cancelLongPress();
+    }
+  });
+
+  window.addEventListener('pointerup', (e) => {
+    if (e.pointerId === longPressPointerId) {
+      cancelLongPress();
+    }
+  });
+
+  window.addEventListener('pointercancel', (e) => {
+    if (e.pointerId === longPressPointerId) {
+      cancelLongPress();
+    }
+  });
+
+  waitingGrid.addEventListener('scroll', cancelLongPress, { passive: true });
+
+  waitingGrid.addEventListener('contextmenu', (e) => {
+    if (e.target.closest('.student-btn[data-row-index]')) {
+      e.preventDefault();
+    }
+  });
+
+  waitingGrid.addEventListener('click', (e) => {
+    const btn = e.target.closest('.student-btn[data-row-index]');
+    if (!btn) return;
+
+    const rowIndex = Number(btn.dataset.rowIndex);
+    if (STATE.suppressWaitingClickRow === rowIndex) {
+      STATE.suppressWaitingClickRow = null;
+      e.preventDefault();
+      return;
+    }
+
+    if (STATE.selectedWaitingIds.has(rowIndex)) {
+      STATE.selectedWaitingIds.delete(rowIndex);
+    } else {
+      STATE.selectedWaitingIds.add(rowIndex);
+    }
+    renderNameEntryScreen();
+  });
 }
 
 function renderNameEntryScreen() {
@@ -969,15 +1057,7 @@ function renderNameEntryScreen() {
         .filter(Boolean)
         .join(' ');
       const btn = createStudentButtonElement(st, { extraClass: classes });
-
-      btn.addEventListener('click', () => {
-        if (STATE.selectedWaitingIds.has(st.rowIndex)) {
-          STATE.selectedWaitingIds.delete(st.rowIndex);
-        } else {
-          STATE.selectedWaitingIds.add(st.rowIndex);
-        }
-        renderNameEntryScreen();
-      });
+      btn.dataset.rowIndex = st.rowIndex;
 
       waitingGrid.appendChild(btn);
     });
@@ -1206,8 +1286,18 @@ function renderCheckoutScreen() {
 function bindModalEvents() {
   document.getElementById('modal-btn-close').addEventListener('click', closeStudentDetailModal);
 
-  document.getElementById('student-modal').addEventListener('click', (e) => {
-    if (e.target.id === 'student-modal') closeStudentDetailModal();
+  const studentModal = document.getElementById('student-modal');
+  let modalBackdropPointerDown = false;
+
+  studentModal.addEventListener('pointerdown', (e) => {
+    modalBackdropPointerDown = e.target.id === 'student-modal';
+  });
+
+  studentModal.addEventListener('click', (e) => {
+    if (e.target.id === 'student-modal' && modalBackdropPointerDown) {
+      closeStudentDetailModal();
+    }
+    modalBackdropPointerDown = false;
   });
 
   // Toggle Add Contact inline form
@@ -1356,6 +1446,7 @@ function openStudentDetailModal(rowIndex) {
 
 function closeStudentDetailModal() {
   STATE.activeModalStudentRow = null;
+  STATE.suppressWaitingClickRow = null;
   resetAddContactForm();
   document.getElementById('student-modal').classList.add('hidden');
 }
