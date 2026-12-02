@@ -682,11 +682,11 @@ async function toggleBusStatus(busName) {
     await waitForBusSyncIdle();
   }
 
-sendMutation({
-  action: 'updateBusStatus',
-  busName: trimmed, // Changed 'bus' to 'busName'
-  status: nextStatus
-});
+  sendMutation({
+    action: 'updateBusStatus',
+    busName: trimmed, // Changed 'bus' to 'busName'
+    status: nextStatus
+  });
 }
 
 function renderBusesScreen(force = false) {
@@ -1228,14 +1228,14 @@ function renderCheckoutScreen() {
   }
 
   // Filter & sort current sub-view list:
-  // 'Left the Building' -> Most recently marked at top; others -> A->Z by Last Name
+  // 'Left the Building' -> Most recently marked at top; others -> A->Z by First Name
   let sourceList = primaryList;
   if (STATE.checkoutSubTab === 'left') sourceList = leftList;
   if (STATE.checkoutSubTab === 'other') sourceList = otherList;
 
   const sortComparator = STATE.checkoutSubTab === 'left'
     ? compareStudentsByMostRecent
-    : compareStudentsByLastThenFirst;
+    : compareStudentsByFirstThenLast;
 
   const query = STATE.searchQueryCheckout.trim().toLowerCase();
   const filteredList = sourceList
@@ -1629,6 +1629,12 @@ function compareStudentsByLastThenFirst(a, b) {
   const lastCmp = a.last.localeCompare(b.last, undefined, { sensitivity: 'base' });
   if (lastCmp !== 0) return lastCmp;
   return a.first.localeCompare(b.first, undefined, { sensitivity: 'base' });
+}
+
+function compareStudentsByFirstThenLast(a, b) {
+  const firstCmp = a.first.localeCompare(b.first, undefined, { sensitivity: 'base' });
+  if (firstCmp !== 0) return firstCmp;
+  return a.last.localeCompare(b.last, undefined, { sensitivity: 'base' });
 }
 
 function compareStudentsByMostRecent(a, b) {
