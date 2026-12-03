@@ -434,25 +434,8 @@ function applyServerState(data, { preserveMruOrder = false } = {}) {
 
 function updateSyncBadge(isHealthy) {
   const badge = document.getElementById('sync-badge');
-  if (STATE.isDemoMode) {
-    badge.className = 'sync-badge sync-warn';
-    badge.textContent = 'Demo Mode';
-    return;
-  }
-
-  if (STATE.retryQueue.length > 0) {
-    badge.className = 'sync-badge sync-warn';
-    badge.textContent = `Reconnecting — Queued (${STATE.retryQueue.length})`;
-  } else if (STATE.busSyncInFlight || STATE.busSyncPending !== null || STATE.inFlightMutations > 0) {
-    badge.className = 'sync-badge sync-live';
-    badge.textContent = 'Saving...';
-  } else if (isHealthy) {
-    badge.className = 'sync-badge sync-live';
-    badge.textContent = 'Live • Synced';
-  } else {
-    badge.className = 'sync-badge sync-warn';
-    badge.textContent = 'Syncing...';
-  }
+  if (badge) badge.classList.add('hidden');
+  return;
 }
 
 async function sendMutation(payload) {
@@ -1688,7 +1671,23 @@ function getTimestampMs(isoString) {
 function getElapsedSeconds(isoString) {
   const parsed = getTimestampMs(isoString);
   if (!parsed) return 0;
-  return Math.max(0, Math.floor((Date.now() - parsed) / 1000));
+
+  // Build 3:05:00 PM on the same calendar day as the student's timestamp
+  const startDate = new Date(parsed);
+  const threeOhFiveMs = new Date(
+    startDate.getFullYear(),
+    startDate.getMonth(),
+    startDate.getDate(),
+    15, // 3 PM (24-hour clock)
+    5,  // :05
+    0,
+    0
+  ).getTime();
+
+  // If added before 3:05 PM, treat 3:05 PM as the effective start time
+  const effectiveStartMs = Math.max(parsed, threeOhFiveMs);
+
+  return Math.max(0, Math.floor((Date.now() - effectiveStartMs) / 1000));
 }
 
 function formatMMSS(totalSeconds) {
@@ -1739,4 +1738,3 @@ function loadDemoData() {
   ];
   syncBusSlotsFromState();
 }
-
