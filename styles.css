@@ -1115,10 +1115,10 @@ body[data-layout="mobile"] .student-btn {
   letter-spacing: -0.01em;
 }
 
-/* Subtle visual distinction for non-waiting groups in Name Entry before selection */
+/* Fallback styling for non-waiting groups in Name Entry before selection */
+.student-btn.ne-target-needed,
 .student-btn.ne-other-needed {
   background-color: #52637a;
-  border-color: #94a3b8;
 }
 
 .student-btn.ne-left-building {
