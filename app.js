@@ -1033,7 +1033,10 @@ function renderNameEntryScreen() {
   const waitingGrid = document.getElementById('ne-waiting-grid');
   waitingGrid.innerHTML = '';
 
-  const appendStudentGroup = (students, { headingText = '', extraBaseClass = '' } = {}) => {
+  const appendStudentGroup = (
+    students,
+    { headingText = '', extraBaseClass = '', useElapsedGradient = false } = {}
+  ) => {
     if (students.length === 0) return;
 
     if (headingText) {
@@ -1045,11 +1048,19 @@ function renderNameEntryScreen() {
 
     students.forEach((st) => {
       const isSelected = STATE.selectedWaitingIds.has(st.rowIndex);
-      const classes = [extraBaseClass, isSelected ? 'selected' : '']
+      const classes = [
+        extraBaseClass,
+        useElapsedGradient ? 'active-gradient-btn' : '',
+        isSelected ? 'selected' : ''
+      ]
         .filter(Boolean)
         .join(' ');
       const btn = createStudentButtonElement(st, { extraClass: classes });
       btn.dataset.rowIndex = st.rowIndex;
+
+      if (useElapsedGradient) {
+        applyGradientStyleToButton(btn, st.time);
+      }
 
       waitingGrid.appendChild(btn);
     });
@@ -1061,11 +1072,13 @@ function renderNameEntryScreen() {
     appendStudentGroup(waitingStudents);
     appendStudentGroup(targetNeededStudents, {
       headingText: targetStatus,
-      extraBaseClass: 'ne-target-needed'
+      extraBaseClass: 'ne-target-needed',
+      useElapsedGradient: true
     });
     appendStudentGroup(otherNeededStudents, {
       headingText: otherNeededStatus,
-      extraBaseClass: 'ne-other-needed'
+      extraBaseClass: 'ne-other-needed',
+      useElapsedGradient: true
     });
     appendStudentGroup(leftStudents, {
       headingText: 'Left the Building',
@@ -1738,3 +1751,4 @@ function loadDemoData() {
   ];
   syncBusSlotsFromState();
 }
+```[cite: 5]
