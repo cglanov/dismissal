@@ -1500,6 +1500,7 @@ function normalizeStudentLocation(rawLocation) {
   if (val === 'on the way') return 'On the Way';
   if (val === 'bus') return 'Bus';
   if (val === 'aftercare') return 'Aftercare';
+  if (val === 'absent') return 'Absent';
   return '';
 }
 
@@ -1544,15 +1545,15 @@ function createStudentButtonElement(student, { extraClass = '', isReadOnly = fal
     if (loc === 'On the Way') {
       btn.classList.add('location-on-the-way');
       btn.title = 'Location: On the Way';
-    } else if (loc === 'Bus' || loc === 'Aftercare') {
-      btn.classList.add('location-flash-alert');
-      btn.title = `Location: ${loc}`;
-      const flashOverlay = document.createElement('span');
-      flashOverlay.className = 'location-flash-overlay';
-      flashOverlay.setAttribute('aria-hidden', 'true');
-      flashOverlay.textContent = loc;
-      btn.appendChild(flashOverlay);
-    }
+} else if (loc === 'Bus' || loc === 'Aftercare' || loc === 'Absent') {
+    btn.classList.add('location-flash-alert');
+    btn.title = `Location: ${loc}`;
+    const flashOverlay = document.createElement('span');
+    flashOverlay.className = 'location-flash-overlay';
+    flashOverlay.setAttribute('aria-hidden', 'true');
+    flashOverlay.textContent = loc;
+    btn.appendChild(flashOverlay);
+  }
   }
 
   return btn;
