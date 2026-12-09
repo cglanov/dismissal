@@ -1686,20 +1686,20 @@ function getElapsedSeconds(isoString) {
   const parsed = getTimestampMs(isoString);
   if (!parsed) return 0;
 
-  // Build 3:05:00 PM on the same calendar day as the student's timestamp
   const startDate = new Date(parsed);
-  const threeOhFiveMs = new Date(
-    startDate.getFullYear(),
-    startDate.getMonth(),
-    startDate.getDate(),
-    15, // 3 PM (24-hour clock)
-    5,  // :05
-    0,
-    0
-  ).getTime();
+  const year = startDate.getFullYear();
+  const month = startDate.getMonth();
+  const day = startDate.getDate();
 
-  // If added before 3:05 PM, treat 3:05 PM as the effective start time
-  const effectiveStartMs = Math.max(parsed, threeOhFiveMs);
+  // 2:00:00 PM cutoff determines Half-Day (< 2:00 PM) vs. Full-Day (>= 2:00 PM) schedule
+  const twoPmMs = new Date(year, month, day, 14, 0, 0, 0).getTime();
+
+  const scheduleStartMs = parsed < twoPmMs
+    ? new Date(year, month, day, 12, 5, 0, 0).getTime() // 12:05:00 PM (Half-day)
+    : new Date(year, month, day, 15, 5, 0, 0).getTime(); // 3:05:00 PM (Full-day)
+
+  // If added before the applicable dismissal start time, wait until that time to count up
+  const effectiveStartMs = Math.max(parsed, scheduleStartMs);
 
   return Math.max(0, Math.floor((Date.now() - effectiveStartMs) / 1000));
 }
