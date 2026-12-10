@@ -7,7 +7,7 @@ const CONFIG = {
   // Replace with your deployed Google Apps Script Web App URL:
   API_URL: 'https://script.google.com/macros/s/AKfycbwuhV1WDETx0R8-MMFaBiXjEkdDCq_jsGH49ALedQuhP6ALcibfC4i9-g6hCMHdCcWu/exec',
   STAFF_PIN: '2013',
-  POLL_INTERVAL_MS: 3500, // 3.5s polling (<50 concurrent clients hit GAS 3s cache)
+  POLL_INTERVAL_MS: 5500, // 5.5s polling (<50 concurrent clients hit GAS 6s cache)
   DEFAULT_ALERT_THRESHOLD_SECONDS: 600, // 10 minutes
   INITIAL_BUS_SLOTS: 12,
   LONG_PRESS_DURATION_MS: 500,
@@ -316,7 +316,7 @@ async function fetchLatestState() {
   }
 
   // Brief cooldown after a completed write so GAS cache never flashes stale state
-  if (Date.now() - STATE.lastMutationCompletedAt < 1500) {
+  if (Date.now() - STATE.lastMutationCompletedAt < 2500) {
     return;
   }
 
@@ -434,8 +434,16 @@ function applyServerState(data, { preserveMruOrder = false } = {}) {
 
 function updateSyncBadge(isHealthy) {
   const badge = document.getElementById('sync-badge');
-  if (badge) badge.classList.add('hidden');
-  return;
+  if (!badge) return;
+  if (!isHealthy || STATE.retryQueue.length > 0) {
+    badge.classList.remove('hidden', 'sync-live');
+    badge.classList.add('sync-warn');
+    badge.textContent = STATE.retryQueue.length > 0
+      ? `Retrying (${STATE.retryQueue.length})...`
+      : 'Sync Delay';
+  } else {
+    badge.classList.add('hidden'); // Stay clean when healthy, only appear on problems
+  }
 }
 
 async function sendMutation(payload) {
@@ -459,8 +467,8 @@ async function sendMutation(payload) {
     STATE.inFlightMutations = Math.max(0, STATE.inFlightMutations - 1);
     STATE.lastMutationCompletedAt = Date.now();
 
-    if (json && json.ok && json.data) {
-      if (sentVersion === STATE.mutationVersion && !hasPendingLocalChanges()) {
+    if (json && json.ok) {
+      if (json.data && sentVersion === STATE.mutationVersion && !hasPendingLocalChanges()) {
         applyServerState(json.data, { preserveMruOrder: STATE.currentScreen === 'buses' });
       }
       updateSyncBadge(true);
@@ -469,7 +477,12 @@ async function sendMutation(payload) {
     }
   } catch (err) {
     STATE.inFlightMutations = Math.max(0, STATE.inFlightMutations - 1);
-    STATE.retryQueue.push(fullPayload);
+    if (!fullPayload._queuedAt) fullPayload._queuedAt = Date.now();
+    if (Date.now() - fullPayload._queuedAt < 20000) {
+      STATE.retryQueue.push(fullPayload);
+    } else {
+      console.warn('Dropped stale mutation after 20s:', fullPayload);
+    }
     updateSyncBadge(false);
   }
 }
@@ -522,14 +535,14 @@ async function flushBusSyncQueue() {
     STATE.busSyncInFlight = false;
     STATE.lastMutationCompletedAt = Date.now();
 
-    if (json && json.ok && json.data) {
+    if (json && json.ok) {
       // If more clicks happened while saving, immediately flush the latest snapshot
       if (STATE.busSyncPending !== null) {
         flushBusSyncQueue();
         return;
       }
 
-      if (sentVersion === STATE.mutationVersion && !hasPendingLocalChanges()) {
+      if (json.data && sentVersion === STATE.mutationVersion && !hasPendingLocalChanges()) {
         applyServerState(json.data, { preserveMruOrder: STATE.currentScreen === 'buses' });
       }
       updateSyncBadge(true);
@@ -565,6 +578,7 @@ async function flushRetryQueue() {
     flushBusSyncQueue();
   }
 
+  STATE.retryQueue = STATE.retryQueue.filter((p) => !p._queuedAt || Date.now() - p._queuedAt < 20000);
   if (STATE.retryQueue.length === 0 || STATE.inFlightMutations > 0) return;
 
   const nextPayload = STATE.retryQueue.shift();
@@ -1545,15 +1559,15 @@ function createStudentButtonElement(student, { extraClass = '', isReadOnly = fal
     if (loc === 'On the Way') {
       btn.classList.add('location-on-the-way');
       btn.title = 'Location: On the Way';
-} else if (loc === 'Bus' || loc === 'Aftercare' || loc === 'Absent') {
-    btn.classList.add('location-flash-alert');
-    btn.title = `Location: ${loc}`;
-    const flashOverlay = document.createElement('span');
-    flashOverlay.className = 'location-flash-overlay';
-    flashOverlay.setAttribute('aria-hidden', 'true');
-    flashOverlay.textContent = loc;
-    btn.appendChild(flashOverlay);
-  }
+    } else if (loc === 'Bus' || loc === 'Aftercare' || loc === 'Absent') {
+      btn.classList.add('location-flash-alert');
+      btn.title = `Location: ${loc}`;
+      const flashOverlay = document.createElement('span');
+      flashOverlay.className = 'location-flash-overlay';
+      flashOverlay.setAttribute('aria-hidden', 'true');
+      flashOverlay.textContent = loc;
+      btn.appendChild(flashOverlay);
+    }
   }
 
   return btn;
@@ -1752,4 +1766,3 @@ function loadDemoData() {
   ];
   syncBusSlotsFromState();
 }
-
