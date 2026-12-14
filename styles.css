@@ -1205,6 +1205,7 @@ body[data-layout="mobile"] .student-btn {
   pointer-events: none;
   z-index: 2;
   animation: locationIntermittentFlash 2.2s ease-in-out infinite;
+   line-height: 1.05;
 }
 
 body[data-layout="mobile"] .location-flash-overlay {
