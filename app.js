@@ -1560,7 +1560,7 @@ function createStudentButtonElement(student, { extraClass = '', isReadOnly = fal
     if (loc === 'On the Way') {
       btn.classList.add('location-on-the-way');
       btn.title = 'Location: On the Way';
-    } else if (loc === 'Bus' || loc === 'Aftercare' || loc === 'Absent') {
+    } else if (loc === 'Bus' || loc === 'Aftercare' || loc === 'Absent' || loc === 'Safety Patrol') {
       btn.classList.add('location-flash-alert');
       btn.title = `Location: ${loc}`;
       const flashOverlay = document.createElement('span');
