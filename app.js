@@ -1515,6 +1515,7 @@ function normalizeStudentLocation(rawLocation) {
   if (val === 'bus') return 'Bus';
   if (val === 'aftercare') return 'Aftercare';
   if (val === 'absent') return 'Absent';
+  if (val === 'safety patrol') return 'Safety Patrol';
   return '';
 }
 
