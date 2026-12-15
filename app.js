@@ -1,13 +1,20 @@
 /**
- * School Dismissal Management System (SDMS) — Frontend Application
- * Hosted on GitHub Pages; communicates with Google Apps Script Web App (Code.gs).
+ * School Dismissal Management System (SDMS) — Staff Station Frontend
+ * Hosted on GitHub Pages; connects directly to Firebase Realtime Database.
  */
 
+const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyAD7OJEAZjcLBhAi0CNtQyIVfSK1j1zM0Q",
+  authDomain: "dismissal-bd37a.firebaseapp.com",
+  databaseURL: "https://dismissal-bd37a-default-rtdb.firebaseio.com",
+  projectId: "dismissal-bd37a",
+  storageBucket: "dismissal-bd37a.firebasestorage.app",
+  messagingSenderId: "80521146789",
+  appId: "1:80521146789:web:0e69562af974816a0c384c"
+};
+
 const CONFIG = {
-  // Replace with your deployed Google Apps Script Web App URL:
-  API_URL: 'https://script.google.com/macros/s/AKfycbwuhV1WDETx0R8-MMFaBiXjEkdDCq_jsGH49ALedQuhP6ALcibfC4i9-g6hCMHdCcWu/exec',
   STAFF_PIN: '2013',
-  POLL_INTERVAL_MS: 5500, // 5.5s polling (<50 concurrent clients hit GAS 6s cache)
   DEFAULT_ALERT_THRESHOLD_SECONDS: 600, // 10 minutes
   INITIAL_BUS_SLOTS: 12,
   LONG_PRESS_DURATION_MS: 500,
@@ -35,18 +42,13 @@ const STATE = {
   searchQueryCheckout: '',
   activeModalStudentRow: null,
   suppressWaitingClickRow: null,
-  retryQueue: [],
-  inFlightMutations: 0,
-  mutationVersion: 0,
-  lastMutationCompletedAt: 0,
-  isFetchingState: false,
-  pollIntervalId: null,
-  busSyncInFlight: false,
-  busSyncPending: null,
-  busSyncDebounceTimer: null,
-  lastRenderedBusesKey: '',
-  isDemoMode: false
+  isFirebaseConnected: false,
+  hasEverConnected: false,
+  listenersAttached: false,
+  lastRenderedBusesKey: ''
 };
+
+let db = null;
 
 /* ==========================================================================
    INITIALIZATION & SESSION AUTHENTICATION
@@ -178,23 +180,267 @@ function unlockApp() {
   document.getElementById('pin-screen').classList.add('hidden');
   document.getElementById('app-shell').classList.remove('hidden');
 
-  if (!CONFIG.API_URL || CONFIG.API_URL === 'YOUR_GOOGLE_APPS_SCRIPT_WEB_APP_URL') {
-    STATE.isDemoMode = true;
-    document.getElementById('demo-banner').classList.remove('hidden');
-    loadDemoData();
-    renderAll();
-  } else {
-    fetchLatestState();
-  }
+  initFirebaseRealtime();
+  renderAll();
+}
 
-  // Start single background polling loop (guard against lock/unlock duplicates)
-  if (!STATE.pollIntervalId) {
-    STATE.pollIntervalId = setInterval(() => {
-      if (!STATE.authenticated || STATE.isDemoMode) return;
-      flushRetryQueue();
-      fetchLatestState();
-    }, CONFIG.POLL_INTERVAL_MS);
+/* ==========================================================================
+   FIREBASE REALTIME DATABASE CONNECTION & LISTENERS
+   ========================================================================== */
+function initFirebaseRealtime() {
+  try {
+    if (!firebase.apps.length) {
+      firebase.initializeApp(FIREBASE_CONFIG);
+    }
+    db = firebase.database();
+
+    firebase.auth().onAuthStateChanged((user) => {
+      if (user && !STATE.listenersAttached) {
+        STATE.listenersAttached = true;
+        attachDatabaseListeners();
+      }
+    });
+
+    firebase.auth().signInAnonymously().catch((err) => {
+      console.error('Firebase Anonymous Auth error:', err);
+      showStatusBanner('Authentication notice: Enable Anonymous sign-in in Firebase Console > Authentication > Sign-in method.');
+      updateSyncBadge(false);
+    });
+  } catch (err) {
+    console.error('Firebase initialization error:', err);
+    showStatusBanner('Firebase connection error — please refresh the page.');
+    updateSyncBadge(false);
   }
+}
+
+function attachDatabaseListeners() {
+  // 1. Live WebSocket connection status monitor
+  db.ref('.info/connected').on('value', (snap) => {
+    const connected = Boolean(snap.val());
+    STATE.isFirebaseConnected = connected;
+    if (connected) {
+      STATE.hasEverConnected = true;
+      hideStatusBanner();
+      updateSyncBadge(true);
+    } else if (STATE.hasEverConnected) {
+      updateSyncBadge(false);
+    }
+  });
+
+  // 2. Alert threshold configuration listener
+  db.ref('config/alertThresholdSeconds').on('value', (snap) => {
+    const val = Number(snap.val());
+    if (!isNaN(val) && val > 0) {
+      STATE.alertThresholdSeconds = val;
+      tickLiveTimers();
+    }
+  });
+
+  // 3. Students roster & live status listener
+  db.ref('students').on(
+    'value',
+    (snap) => {
+      const rawMap = snap.val();
+      const parsedStudents = [];
+
+      if (rawMap && typeof rawMap === 'object') {
+        Object.keys(rawMap).forEach((key) => {
+          const item = rawMap[key];
+          if (!item || typeof item !== 'object') return;
+
+          const first = String(item.first || '').trim();
+          const last = String(item.last || '').trim();
+          if (!first && !last) return;
+
+          const rowIndex = Number(item.rowIndex) || Number(String(key).replace(/^r_/, '')) || 0;
+          if (!rowIndex) return;
+
+          let contactsList = [];
+          if (Array.isArray(item.contacts)) {
+            contactsList = item.contacts.map((c) => String(c || '').trim()).filter(Boolean);
+          } else if (item.contacts && typeof item.contacts === 'object') {
+            contactsList = Object.values(item.contacts).map((c) => String(c || '').trim()).filter(Boolean);
+          }
+
+          parsedStudents.push({
+            rowIndex: rowIndex,
+            first: first,
+            last: last,
+            classInfo: String(item.classInfo || '').trim(),
+            status: String(item.status || 'waiting').trim() || 'waiting',
+            grade: String(item.grade || '').trim(),
+            time: item.time || 0,
+            mode: String(item.mode || '').trim(),
+            location: String(item.location || '').trim(),
+            contacts: contactsList
+          });
+        });
+      }
+
+      STATE.students = parsedStudents;
+      hideStatusBanner();
+      updateSyncBadge(true);
+
+      // Keep open Student Detail Modal live (e.g., if a teacher updates Location or contacts)
+      if (STATE.activeModalStudentRow !== null) {
+        const openStudent = STATE.students.find((s) => s.rowIndex === STATE.activeModalStudentRow);
+        if (openStudent) {
+          document.getElementById('modal-location').textContent = normalizeStudentLocation(openStudent.location) || '—';
+          renderModalContactsList(openStudent);
+        }
+      }
+
+      renderAll();
+    },
+    (err) => {
+      console.error('Firebase /students listener error:', err);
+      showStatusBanner('Temporary sync delay — reconnecting automatically...');
+      updateSyncBadge(false);
+    }
+  );
+
+  // 4. Active buses & status ('On Deck' / 'Loading Now') listener
+  db.ref('buses/active').on(
+    'value',
+    (snap) => {
+      const rawActive = snap.val();
+      const busEntries = [];
+
+      if (rawActive && typeof rawActive === 'object') {
+        Object.keys(rawActive).forEach((key) => {
+          const entry = rawActive[key];
+          if (!entry || typeof entry !== 'object') return;
+          const name = String(entry.name || decodeBusKey(key)).trim();
+          if (!name) return;
+
+          busEntries.push({
+            name: name,
+            status: normalizeBusStatus(entry.status),
+            order: typeof entry.order === 'number' ? entry.order : 9999
+          });
+        });
+      }
+
+      busEntries.sort((a, b) => a.order - b.order);
+
+      const nextActiveBuses = [];
+      const nextBusStatuses = {};
+      busEntries.forEach((b) => {
+        nextActiveBuses.push(b.name);
+        nextBusStatuses[b.name] = b.status;
+      });
+
+      STATE.activeBuses = nextActiveBuses;
+      STATE.busStatuses = nextBusStatuses;
+
+      if (!STATE.busSlotsDirty) {
+        syncBusSlotsFromState();
+      }
+
+      renderAll();
+    },
+    (err) => {
+      console.error('Firebase /buses/active listener error:', err);
+    }
+  );
+
+  // 5. Most Recently Used (MRU) buses listener
+  db.ref('buses/mru').on(
+    'value',
+    (snap) => {
+      const rawMru = snap.val();
+      let list = [];
+      if (Array.isArray(rawMru)) {
+        list = rawMru;
+      } else if (rawMru && typeof rawMru === 'object') {
+        list = Object.values(rawMru);
+      }
+
+      const serverMru = list.map((s) => String(s || '').trim()).filter(Boolean);
+
+      if (STATE.currentScreen === 'buses' && STATE.mruBuses.length > 0) {
+        // Keep existing Recent Buses in their current grid positions while on the Buses screen
+        // so checkboxes never jump out from under the user's cursor during selection
+        const serverSet = new Set(serverMru);
+        const kept = STATE.mruBuses.filter((b) => serverSet.has(b));
+        const added = serverMru.filter((b) => !kept.includes(b));
+        STATE.mruBuses = [...added, ...kept].slice(0, 30);
+      } else {
+        STATE.mruBuses = serverMru;
+      }
+
+      if (STATE.currentScreen === 'buses') {
+        renderBusesScreen();
+      }
+    },
+    (err) => {
+      console.error('Firebase /buses/mru listener error:', err);
+    }
+  );
+}
+
+function encodeBusKey(busName) {
+  return encodeURIComponent(String(busName || '').trim()).replace(/\./g, '%2E');
+}
+
+function decodeBusKey(key) {
+  try {
+    return decodeURIComponent(String(key || '').replace(/%2E/gi, '.'));
+  } catch (e) {
+    return String(key || '');
+  }
+}
+
+function showStatusBanner(message) {
+  const banner = document.getElementById('demo-banner');
+  if (!banner) return;
+  banner.textContent = message;
+  banner.classList.remove('hidden');
+}
+
+function hideStatusBanner() {
+  const banner = document.getElementById('demo-banner');
+  if (banner) banner.classList.add('hidden');
+}
+
+function updateSyncBadge(isHealthy) {
+  const badge = document.getElementById('sync-badge');
+  if (!badge) return;
+  if (!isHealthy) {
+    badge.classList.remove('hidden', 'sync-live');
+    badge.classList.add('sync-warn');
+    badge.textContent = 'Reconnecting...';
+  } else {
+    badge.classList.add('hidden'); // Stay clean when healthy, only appear on problems
+  }
+}
+
+function writeStudentUpdates(updates) {
+  if (!db || !Array.isArray(updates) || updates.length === 0) return;
+
+  const patch = {};
+  updates.forEach((u) => {
+    const row = Number(u.rowIndex);
+    if (!row) return;
+    if (u.status !== undefined) {
+      patch[`r_${row}/status`] = String(u.status);
+    }
+    if (u.time !== undefined) {
+      patch[`r_${row}/time`] = u.time || 0;
+    }
+    if (u.location !== undefined) {
+      patch[`r_${row}/location`] = String(u.location || '');
+    }
+  });
+
+  if (Object.keys(patch).length === 0) return;
+
+  db.ref('students')
+    .update(patch)
+    .catch((err) => {
+      console.error('Firebase student update failed:', err);
+      showStatusBanner('Connection hiccup — changes will sync automatically when reconnected.');
+    });
 }
 
 /* ==========================================================================
@@ -224,7 +470,7 @@ function setLayoutMode(mode, persistOverride) {
   const btn = document.getElementById('btn-layout-toggle');
   btn.textContent = mode === 'desktop' ? 'Desktop Mode ⇄' : 'Mobile Mode ⇄';
   if (STATE.currentScreen === 'buses') {
-    renderBusesScreen();
+    renderBusesScreen(true);
   }
 }
 
@@ -294,60 +540,12 @@ function navigateTo(screenId) {
     document.getElementById('screen-checkout').classList.remove('hidden');
   }
 
-  renderAll();
+  renderAll({ forceBusesRender: true });
 }
 
 /* ==========================================================================
-   BACKEND API SYNC, OPTIMISTIC UPDATES & RETRY QUEUE
+   SCREEN 2: CALL BUSES LOGIC
    ========================================================================== */
-function hasPendingLocalChanges() {
-  return (
-    STATE.inFlightMutations > 0 ||
-    STATE.retryQueue.length > 0 ||
-    STATE.busSyncInFlight ||
-    STATE.busSyncPending !== null ||
-    STATE.busSyncDebounceTimer !== null
-  );
-}
-
-async function fetchLatestState() {
-  if (STATE.isFetchingState || hasPendingLocalChanges()) {
-    return;
-  }
-
-  // Brief cooldown after a completed write so GAS cache never flashes stale state
-  if (Date.now() - STATE.lastMutationCompletedAt < 2500) {
-    return;
-  }
-
-  const requestVersion = STATE.mutationVersion;
-  STATE.isFetchingState = true;
-
-  try {
-    const url = `${CONFIG.API_URL}?pin=${encodeURIComponent(CONFIG.STAFF_PIN)}&action=state&t=${Date.now()}`;
-    const res = await fetch(url, { method: 'GET' });
-    const json = await res.json();
-
-    // Discard response if a user mutation occurred while this GET was in flight
-    if (requestVersion !== STATE.mutationVersion || hasPendingLocalChanges()) {
-      return;
-    }
-
-    if (json && json.ok && json.data) {
-      applyServerState(json.data, { preserveMruOrder: STATE.currentScreen === 'buses' });
-      updateSyncBadge(true);
-    } else {
-      updateSyncBadge(false);
-    }
-  } catch (err) {
-    if (!hasPendingLocalChanges()) {
-      updateSyncBadge(false);
-    }
-  } finally {
-    STATE.isFetchingState = false;
-  }
-}
-
 function normalizeBusStatus(rawStatus) {
   const val = String(rawStatus || '').trim();
   if (!val) return 'On Deck';
@@ -362,233 +560,6 @@ function getBusStatus(busName) {
   return normalizeBusStatus(STATE.busStatuses[key]);
 }
 
-function syncBusStatusesFromServer(rawStatuses, activeBuses) {
-  const nextStatuses = {};
-
-  if (Array.isArray(rawStatuses)) {
-    activeBuses.forEach((bus, idx) => {
-      const key = String(bus || '').trim();
-      if (key) {
-        nextStatuses[key] = normalizeBusStatus(rawStatuses[idx]);
-      }
-    });
-  } else if (rawStatuses && typeof rawStatuses === 'object') {
-    Object.keys(rawStatuses).forEach((busKey) => {
-      const key = String(busKey || '').trim();
-      if (key) {
-        nextStatuses[key] = normalizeBusStatus(rawStatuses[busKey]);
-      }
-    });
-    activeBuses.forEach((bus) => {
-      const key = String(bus || '').trim();
-      if (key && !nextStatuses[key]) {
-        nextStatuses[key] = 'On Deck';
-      }
-    });
-  } else {
-    activeBuses.forEach((bus) => {
-      const key = String(bus || '').trim();
-      if (key) {
-        nextStatuses[key] = normalizeBusStatus(STATE.busStatuses[key]);
-      }
-    });
-  }
-
-  STATE.busStatuses = nextStatuses;
-}
-
-function applyServerState(data, { preserveMruOrder = false } = {}) {
-  STATE.students = Array.isArray(data.students) ? data.students : [];
-  STATE.activeBuses = Array.isArray(data.activeBuses) ? data.activeBuses : [];
-  syncBusStatusesFromServer(data.busStatuses, STATE.activeBuses);
-
-  const serverMru = Array.isArray(data.mruBuses) ? data.mruBuses : [];
-  if (preserveMruOrder && STATE.mruBuses.length > 0) {
-    // Keep existing Recent Buses in their current grid positions while on the Buses screen
-    // so checkboxes never jump out from under the user's cursor during selection
-    const serverSet = new Set(serverMru);
-    const kept = STATE.mruBuses.filter((b) => serverSet.has(b));
-    const added = serverMru.filter((b) => !kept.includes(b));
-    STATE.mruBuses = [...added, ...kept].slice(0, 30);
-  } else {
-    STATE.mruBuses = serverMru;
-  }
-
-  if (data.alertThresholdSeconds) {
-    STATE.alertThresholdSeconds = Number(data.alertThresholdSeconds);
-  }
-
-  if (!STATE.busSlotsDirty && !STATE.busSyncInFlight && STATE.busSyncPending === null) {
-    syncBusSlotsFromState();
-  }
-
-  if (STATE.activeModalStudentRow !== null) {
-    const openStudent = STATE.students.find((s) => s.rowIndex === STATE.activeModalStudentRow);
-    if (openStudent) {
-      renderModalContactsList(openStudent);
-    }
-  }
-
-  renderAll();
-}
-
-function updateSyncBadge(isHealthy) {
-  const badge = document.getElementById('sync-badge');
-  if (!badge) return;
-  if (!isHealthy || STATE.retryQueue.length > 0) {
-    badge.classList.remove('hidden', 'sync-live');
-    badge.classList.add('sync-warn');
-    badge.textContent = STATE.retryQueue.length > 0
-      ? `Retrying (${STATE.retryQueue.length})...`
-      : 'Sync Delay';
-  } else {
-    badge.classList.add('hidden'); // Stay clean when healthy, only appear on problems
-  }
-}
-
-async function sendMutation(payload) {
-  STATE.mutationVersion++;
-  if (STATE.isDemoMode) {
-    return;
-  }
-
-  const fullPayload = Object.assign({ pin: CONFIG.STAFF_PIN }, payload);
-  const sentVersion = STATE.mutationVersion;
-  STATE.inFlightMutations++;
-  updateSyncBadge(true);
-
-  try {
-    const res = await fetch(CONFIG.API_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify(fullPayload)
-    });
-    const json = await res.json();
-    STATE.inFlightMutations = Math.max(0, STATE.inFlightMutations - 1);
-    STATE.lastMutationCompletedAt = Date.now();
-
-    if (json && json.ok) {
-      if (json.data && sentVersion === STATE.mutationVersion && !hasPendingLocalChanges()) {
-        applyServerState(json.data, { preserveMruOrder: STATE.currentScreen === 'buses' });
-      }
-      updateSyncBadge(true);
-    } else {
-      throw new Error((json && json.error) || 'Write failed');
-    }
-  } catch (err) {
-    STATE.inFlightMutations = Math.max(0, STATE.inFlightMutations - 1);
-    if (!fullPayload._queuedAt) fullPayload._queuedAt = Date.now();
-    if (Date.now() - fullPayload._queuedAt < 20000) {
-      STATE.retryQueue.push(fullPayload);
-    } else {
-      console.warn('Dropped stale mutation after 20s:', fullPayload);
-    }
-    updateSyncBadge(false);
-  }
-}
-
-/**
- * Coalesces and serializes 'saveBuses' mutations so rapid checkbox toggles
- * never race out-of-order or overwrite newer selections.
- */
-function queueBusSync(cleanedActiveBuses) {
-  STATE.mutationVersion++;
-  if (STATE.isDemoMode) {
-    return;
-  }
-
-  STATE.busSyncPending = cleanedActiveBuses.slice();
-  updateSyncBadge(true);
-
-  if (STATE.busSyncDebounceTimer) {
-    clearTimeout(STATE.busSyncDebounceTimer);
-  }
-
-  STATE.busSyncDebounceTimer = setTimeout(() => {
-    STATE.busSyncDebounceTimer = null;
-    flushBusSyncQueue();
-  }, 120);
-}
-
-async function flushBusSyncQueue() {
-  if (STATE.busSyncInFlight || STATE.busSyncPending === null) {
-    return;
-  }
-
-  const busesToSave = STATE.busSyncPending;
-  STATE.busSyncPending = null;
-  STATE.busSyncInFlight = true;
-  const sentVersion = STATE.mutationVersion;
-  updateSyncBadge(true);
-
-  try {
-    const res = await fetch(CONFIG.API_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({
-        pin: CONFIG.STAFF_PIN,
-        action: 'saveBuses',
-        activeBuses: busesToSave
-      })
-    });
-    const json = await res.json();
-    STATE.busSyncInFlight = false;
-    STATE.lastMutationCompletedAt = Date.now();
-
-    if (json && json.ok) {
-      // If more clicks happened while saving, immediately flush the latest snapshot
-      if (STATE.busSyncPending !== null) {
-        flushBusSyncQueue();
-        return;
-      }
-
-      if (json.data && sentVersion === STATE.mutationVersion && !hasPendingLocalChanges()) {
-        applyServerState(json.data, { preserveMruOrder: STATE.currentScreen === 'buses' });
-      }
-      updateSyncBadge(true);
-    } else {
-      throw new Error((json && json.error) || 'Bus save failed');
-    }
-  } catch (err) {
-    STATE.busSyncInFlight = false;
-    // Preserve latest bus snapshot if user hasn't already queued a newer one
-    if (STATE.busSyncPending === null) {
-      STATE.busSyncPending = busesToSave;
-    }
-    updateSyncBadge(false);
-  }
-}
-
-function waitForBusSyncIdle(timeoutMs = 5000) {
-  return new Promise((resolve) => {
-    const start = Date.now();
-    const check = () => {
-      if (!STATE.busSyncInFlight || Date.now() - start >= timeoutMs) {
-        resolve();
-      } else {
-        setTimeout(check, 50);
-      }
-    };
-    check();
-  });
-}
-
-async function flushRetryQueue() {
-  if (STATE.busSyncPending !== null && !STATE.busSyncInFlight && !STATE.busSyncDebounceTimer) {
-    flushBusSyncQueue();
-  }
-
-  STATE.retryQueue = STATE.retryQueue.filter((p) => !p._queuedAt || Date.now() - p._queuedAt < 20000);
-  if (STATE.retryQueue.length === 0 || STATE.inFlightMutations > 0) return;
-
-  const nextPayload = STATE.retryQueue.shift();
-  updateSyncBadge(false);
-  await sendMutation(nextPayload);
-}
-
-/* ==========================================================================
-   SCREEN 2: CALL BUSES LOGIC
-   ========================================================================== */
 function syncBusSlotsFromState() {
   const count = Math.max(CONFIG.INITIAL_BUS_SLOTS, STATE.activeBuses.length + 2);
   const slots = Array(count).fill('');
@@ -618,10 +589,22 @@ function bindBusEvents() {
 }
 
 function commitBusSlots({ reorderMru = false } = {}) {
-  const cleaned = STATE.busInputSlots.map((s) => s.trim()).filter(Boolean);
+  const previousActiveSet = new Set(STATE.activeBuses);
+
+  // Deduplicate while preserving order
+  const seen = new Set();
+  const cleaned = [];
+  STATE.busInputSlots.forEach((raw) => {
+    const trimmed = String(raw || '').trim();
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      cleaned.push(trimmed);
+    }
+  });
+
   STATE.activeBuses = cleaned;
 
-  // Preserve existing Column C statuses for buses still active; default new buses to 'On Deck'
+  // Preserve existing statuses for buses still active; default new buses to 'On Deck'
   const nextStatuses = {};
   cleaned.forEach((bus) => {
     nextStatuses[bus] = normalizeBusStatus(STATE.busStatuses[bus]);
@@ -648,49 +631,88 @@ function commitBusSlots({ reorderMru = false } = {}) {
 
   syncBusSlotsFromState();
   renderAll({ forceBusesRender: true });
-  queueBusSync(cleaned);
+
+  if (!db) return;
+
+  const nowMs = Date.now();
+  const activePayload = {};
+  cleaned.forEach((bus, idx) => {
+    activePayload[encodeBusKey(bus)] = {
+      name: bus,
+      status: nextStatuses[bus],
+      order: idx,
+      updatedAt: nowMs
+    };
+  });
+
+  db.ref('buses/active')
+    .set(Object.keys(activePayload).length > 0 ? activePayload : null)
+    .catch((err) => {
+      console.error('Failed to sync active buses:', err);
+      showStatusBanner('Connection hiccup saving buses — retrying automatically...');
+    });
+
+  db.ref('buses/mru')
+    .set(STATE.mruBuses)
+    .catch((err) => {
+      console.error('Failed to sync MRU buses:', err);
+    });
+
+  // Append newly called buses to /busLog
+  cleaned.forEach((bus) => {
+    if (!previousActiveSet.has(bus)) {
+      db.ref('busLog').push({
+        busName: bus,
+        timestamp: nowMs
+      });
+    }
+  });
 }
 
-async function toggleBusStatus(busName) {
+function toggleBusStatus(busName) {
   const trimmed = String(busName || '').trim();
   if (!trimmed) return;
 
   const currentStatus = getBusStatus(trimmed);
   const nextStatus = currentStatus === 'Loading Now' ? 'On Deck' : 'Loading Now';
 
-  // Bump mutationVersion immediately so any in-flight poll or saveBuses response
-  // does not overwrite this optimistic toggle
-  STATE.mutationVersion++;
   STATE.busStatuses[trimmed] = nextStatus;
   renderBusesScreen(true);
 
-  if (STATE.isDemoMode) {
-    return;
-  }
+  if (!db) return;
 
-  // Ensure any debounced/pending bus list write finishes first so the bus exists in Col A
-  if (STATE.busSyncDebounceTimer) {
-    clearTimeout(STATE.busSyncDebounceTimer);
-    STATE.busSyncDebounceTimer = null;
-  }
-  if (STATE.busSyncPending !== null && !STATE.busSyncInFlight) {
-    await flushBusSyncQueue();
-  } else if (STATE.busSyncInFlight) {
-    await waitForBusSyncIdle();
-  }
+  const encodedKey = encodeBusKey(trimmed);
+  const orderIdx = STATE.activeBuses.indexOf(trimmed);
 
-  sendMutation({
-    action: 'updateBusStatus',
-    busName: trimmed, // Changed 'bus' to 'busName'
-    status: nextStatus
-  });
+  if (orderIdx !== -1) {
+    db.ref(`buses/active/${encodedKey}`)
+      .update({
+        name: trimmed,
+        status: nextStatus,
+        updatedAt: Date.now()
+      })
+      .catch((err) => {
+        console.error('Failed to update bus status:', err);
+      });
+  } else {
+    db.ref(`buses/active/${encodedKey}`)
+      .set({
+        name: trimmed,
+        status: nextStatus,
+        order: STATE.activeBuses.length,
+        updatedAt: Date.now()
+      })
+      .catch((err) => {
+        console.error('Failed to write bus status:', err);
+      });
+  }
 }
 
 function renderBusesScreen(force = false) {
   const slotsContainer = document.getElementById('bus-slots-container');
   const mruContainer = document.getElementById('bus-mru-list');
 
-  // Avoid disrupting active typing inside a bus slot during background polling
+  // Avoid disrupting active typing inside a bus slot during background updates
   if (!force && slotsContainer.contains(document.activeElement)) {
     return;
   }
@@ -758,7 +780,7 @@ function renderBusesScreen(force = false) {
     row.append(num, input, clearBtn);
     group.appendChild(row);
 
-    // Attach Column C status toggle switch to the right-hand side of populated bus slots
+    // Attach status toggle switch to the right-hand side of populated bus slots
     const trimmedVal = val.trim();
     if (trimmedVal) {
       const status = getBusStatus(trimmedVal);
@@ -794,7 +816,7 @@ function renderBusesScreen(force = false) {
     slotsContainer.appendChild(group);
   });
 
-  // Render Recent Buses/Transportation Checklist (Column B)
+  // Render Recent Buses/Transportation Checklist
   const mruRowCount = Math.max(1, Math.ceil(STATE.mruBuses.length / 2));
   mruContainer.style.setProperty('--mru-rows', mruRowCount);
   mruContainer.innerHTML = '';
@@ -876,14 +898,14 @@ function bindNameEntryEvents() {
       ? 'Needed at Valet'
       : 'Needed at Pick Up Door';
 
-    const nowIso = getLocalIsoTimestamp();
+    const nowMs = Date.now();
     const updates = [];
 
     STATE.students.forEach((st) => {
       if (STATE.selectedWaitingIds.has(st.rowIndex)) {
         st.status = targetStatus;
-        st.time = nowIso;
-        updates.push({ rowIndex: st.rowIndex, status: targetStatus, time: nowIso });
+        st.time = nowMs;
+        updates.push({ rowIndex: st.rowIndex, status: targetStatus, time: nowMs });
       }
     });
 
@@ -893,7 +915,7 @@ function bindNameEntryEvents() {
     clearBtn.classList.add('hidden');
 
     renderAll();
-    sendMutation({ action: 'updateStudents', updates });
+    writeStudentUpdates(updates);
   });
 
   const waitingGrid = document.getElementById('ne-waiting-grid');
@@ -1169,20 +1191,20 @@ function bindCheckoutEvents() {
   document.getElementById('btn-mark-gone').addEventListener('click', () => {
     if (STATE.selectedCheckoutIds.size === 0) return;
 
-    const nowIso = getLocalIsoTimestamp();
+    const nowMs = Date.now();
     const updates = [];
 
     STATE.students.forEach((st) => {
       if (STATE.selectedCheckoutIds.has(st.rowIndex)) {
         st.status = 'Left the Building';
-        st.time = nowIso;
-        updates.push({ rowIndex: st.rowIndex, status: 'Left the Building', time: nowIso });
+        st.time = nowMs;
+        updates.push({ rowIndex: st.rowIndex, status: 'Left the Building', time: nowMs });
       }
     });
 
     STATE.selectedCheckoutIds.clear();
     renderAll();
-    sendMutation({ action: 'updateStudents', updates });
+    writeStudentUpdates(updates);
   });
 
   // Restore Selected Students from 'Left the Building' Recall View
@@ -1192,20 +1214,20 @@ function bindCheckoutEvents() {
     const restoreStatus = STATE.currentScreen === 'valet-checkout'
       ? 'Needed at Valet'
       : 'Needed at Pick Up Door';
-    const nowIso = getLocalIsoTimestamp();
+    const nowMs = Date.now();
     const updates = [];
 
     STATE.students.forEach((st) => {
       if (STATE.selectedCheckoutIds.has(st.rowIndex)) {
         st.status = restoreStatus;
-        st.time = nowIso;
-        updates.push({ rowIndex: st.rowIndex, status: restoreStatus, time: nowIso });
+        st.time = nowMs;
+        updates.push({ rowIndex: st.rowIndex, status: restoreStatus, time: nowMs });
       }
     });
 
     STATE.selectedCheckoutIds.clear();
     renderAll();
-    sendMutation({ action: 'updateStudents', updates });
+    writeStudentUpdates(updates);
   });
 }
 
@@ -1371,27 +1393,26 @@ function bindModalEvents() {
     renderModalContactsList(st);
     resetAddContactForm();
 
-    sendMutation({
-      action: 'addContact',
-      rowIndex: st.rowIndex,
-      firstName,
-      lastName
-    });
+    if (db) {
+      db.ref(`students/r_${st.rowIndex}/contacts`)
+        .set(st.contacts)
+        .catch((err) => {
+          console.error('Failed to add authorized contact:', err);
+          showStatusBanner('Connection hiccup saving contact — retrying automatically...');
+        });
+    }
   });
 
-  // Action 2: Remove from List -> reverts status to 'waiting', clears Column F timestamp
+  // Action 2: Remove from List -> reverts status to 'waiting', clears timestamp
   document.getElementById('modal-btn-remove').addEventListener('click', () => {
     const st = STATE.students.find((s) => s.rowIndex === STATE.activeModalStudentRow);
     closeStudentDetailModal();
     if (!st) return;
 
     st.status = 'waiting';
-    st.time = '';
+    st.time = 0;
     renderAll();
-    sendMutation({
-      action: 'updateStudents',
-      updates: [{ rowIndex: st.rowIndex, status: 'waiting', time: '' }]
-    });
+    writeStudentUpdates([{ rowIndex: st.rowIndex, status: 'waiting', time: 0 }]);
   });
 
   // Action 3: Left the Building -> immediate update (no confirmation)
@@ -1400,15 +1421,12 @@ function bindModalEvents() {
     closeStudentDetailModal();
     if (!st) return;
 
-    const nowIso = getLocalIsoTimestamp();
+    const nowMs = Date.now();
 
     st.status = 'Left the Building';
-    st.time = nowIso;
+    st.time = nowMs;
     renderAll();
-    sendMutation({
-      action: 'updateStudents',
-      updates: [{ rowIndex: st.rowIndex, status: 'Left the Building', time: nowIso }]
-    });
+    writeStudentUpdates([{ rowIndex: st.rowIndex, status: 'Left the Building', time: nowMs }]);
   });
 }
 
@@ -1454,7 +1472,7 @@ function openStudentDetailModal(rowIndex) {
   document.getElementById('modal-student-name').textContent = `${st.first} ${st.last}`;
   document.getElementById('modal-student-grade').textContent = `Grade ${st.grade || '—'}`;
 
-  // Parse Column C ('<Teacher> - <Ext>')
+  // Parse ('<Teacher> - <Ext>')
   const classParts = st.classInfo.split(' - ');
   document.getElementById('modal-teacher').textContent = classParts[0] || '—';
   document.getElementById('modal-ext').textContent = classParts[1] || '—';
@@ -1531,19 +1549,19 @@ function createStudentButtonElement(student, { extraClass = '', isReadOnly = fal
   const namesWrap = document.createElement('div');
   namesWrap.className = 'student-btn-names';
 
-  // Top-Left: Column B ('last') in BOLD BLACK text
+  // Top-Left: 'last' in BOLD BLACK text
   const lastEl = document.createElement('span');
   lastEl.className = 'student-last';
   lastEl.textContent = student.last;
 
-  // Bottom-Left: Column A ('first') in WHITE text
+  // Bottom-Left: 'first' in WHITE text
   const firstEl = document.createElement('span');
   firstEl.className = 'student-first';
   firstEl.textContent = student.first;
 
   namesWrap.append(lastEl, firstEl);
 
-  // Right Side: Column E ('grade') small pill/badge
+  // Right Side: 'grade' small pill/badge
   const rightMeta = document.createElement('div');
   rightMeta.className = 'student-right-meta';
 
@@ -1554,7 +1572,7 @@ function createStudentButtonElement(student, { extraClass = '', isReadOnly = fal
 
   btn.append(namesWrap, rightMeta);
 
-  // Column M ('location') visual indicators for students with a 'Needed At' status
+  // Location visual indicators for students with a 'Needed At' status
   if (isNeededAtStatus(student.status)) {
     const loc = normalizeStudentLocation(student.location);
     if (loc === 'On the Way') {
@@ -1606,8 +1624,8 @@ function computeEscalationColor(elapsedSeconds) {
   return 'rgb(220, 38, 38)';
 }
 
-function applyGradientStyleToButton(btn, isoTime) {
-  const secs = getElapsedSeconds(isoTime);
+function applyGradientStyleToButton(btn, timeInput) {
+  const secs = getElapsedSeconds(timeInput);
   btn.style.backgroundColor = computeEscalationColor(secs);
 }
 
@@ -1668,9 +1686,19 @@ function compareStudentsByMostRecent(a, b) {
   return compareStudentsByLastThenFirst(a, b);
 }
 
-function getTimestampMs(isoString) {
-  if (!isoString) return 0;
-  const str = String(isoString).trim();
+function getTimestampMs(timeInput) {
+  if (!timeInput) return 0;
+  if (typeof timeInput === 'number') {
+    return isFinite(timeInput) && timeInput > 0 ? timeInput : 0;
+  }
+
+  const str = String(timeInput).trim();
+  if (!str || str === '0') return 0;
+
+  if (/^\d+$/.test(str)) {
+    const num = Number(str);
+    return isFinite(num) && num > 0 ? num : 0;
+  }
 
   // Fix Safari/iOS failing on "YYYY-MM-DD HH:MM:SS" (space instead of 'T')
   const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(str)
@@ -1697,8 +1725,8 @@ function getTimestampMs(isoString) {
   return 0;
 }
 
-function getElapsedSeconds(isoString) {
-  const parsed = getTimestampMs(isoString);
+function getElapsedSeconds(timeInput) {
+  const parsed = getTimestampMs(timeInput);
   if (!parsed) return 0;
 
   const startDate = new Date(parsed);
@@ -1723,47 +1751,4 @@ function formatMMSS(totalSeconds) {
   const mins = Math.floor(totalSeconds / 60);
   const secs = totalSeconds % 60;
   return `${mins}:${String(secs).padStart(2, '0')}`;
-}
-
-function getLocalIsoTimestamp() {
-  const d = new Date();
-  const pad = (n) => String(n).padStart(2, '0');
-  const tzOffsetMin = -d.getTimezoneOffset();
-  const sign = tzOffsetMin >= 0 ? '+' : '-';
-  const absOffset = Math.abs(tzOffsetMin);
-  const offsetH = pad(Math.floor(absOffset / 60));
-  const offsetM = pad(absOffset % 60);
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}${sign}${offsetH}:${offsetM}`;
-}
-
-/* ==========================================================================
-   DEMO SANDBOX DATA (USED ONLY BEFORE GOOGLE APPS SCRIPT URL IS CONFIGURED)
-   ========================================================================== */
-function loadDemoData() {
-  const now = Date.now();
-  const isoAgo = (sec) => new Date(now - sec * 1000).toISOString();
-
-  STATE.activeBuses = ['74-GYM', '81-CAFE'];
-  STATE.busStatuses = {
-    '74-GYM': 'On Deck',
-    '81-CAFE': 'Loading Now'
-  };
-  STATE.mruBuses = [
-    '74-GYM', '81-CAFE', '77-SPANISH/O204', '78-DESIGN/RED Maker',
-    'Reign- Valet', '76-CAFE', 'AC-pk/k-ART', '82-GYM'
-  ];
-  STATE.students = [
-    { rowIndex: 2, first: 'Noah', last: 'Adams', classInfo: 'Miller - 4108', status: 'waiting', grade: '2', time: '', mode: '74', contacts: ['Sarah Adams (Mom)', 'David Adams (Dad)'] },
-    { rowIndex: 3, first: 'Lily', last: 'Allen', classInfo: 'Davis - 4112', status: 'waiting', grade: 'K', time: '', mode: '', contacts: ['Grace Allen'] },
-    { rowIndex: 4, first: 'Mia', last: 'Baker', classInfo: 'Clark - 4201', status: 'waiting', grade: '4', time: '', mode: '81', contacts: ['Tom Baker', 'Aunt Linda'] },
-    { rowIndex: 5, first: 'Ethan', last: 'Carter', classInfo: 'Lopez - 4105', status: 'waiting', grade: '1', time: '', mode: '', contacts: ['Elena Carter'] },
-    { rowIndex: 6, first: 'Sofia', last: 'Chen', classInfo: 'White - 4302', status: 'waiting', grade: '3', time: '', mode: '', contacts: ['Wei Chen', 'Mei Lin'] },
-    { rowIndex: 7, first: 'Lucas', last: 'Davis', classInfo: 'Hall - 4101', status: 'waiting', grade: 'preK', time: '', mode: '', contacts: ['Hannah Davis'] },
-    { rowIndex: 8, first: 'Ava', last: 'Miller', classInfo: 'Young - 4110', status: 'Needed at Valet', grade: '1', time: isoAgo(75), mode: '', location: 'On the Way', contacts: ['Claire Miller'] },
-    { rowIndex: 9, first: 'Jaytzael', last: 'Ortiz P', classInfo: 'King - 4209', status: 'Needed at Valet', grade: '3', time: isoAgo(410), mode: '', location: 'Aftercare', contacts: ['Maria Ortiz', 'Carlos Ortiz'] },
-    { rowIndex: 10, first: 'Leo', last: 'Smith', classInfo: 'Scott - 4310', status: 'Needed at Valet', grade: '5', time: isoAgo(645), mode: '77', location: 'Bus', contacts: ['Rachel Smith'] },
-    { rowIndex: 11, first: 'Emma', last: 'Wang', classInfo: 'Adams - 4204', status: 'Needed at Pick Up Door', grade: '2', time: isoAgo(190), mode: '', location: 'On the Way', contacts: ['Jun Wang'] },
-    { rowIndex: 12, first: 'Maya', last: 'Patel', classInfo: 'Brown - 4206', status: 'Left the Building', grade: '3', time: isoAgo(120), mode: '', contacts: ['Priya Patel'] }
-  ];
-  syncBusSlotsFromState();
 }
