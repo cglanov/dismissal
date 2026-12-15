@@ -85,10 +85,8 @@
       </div>
     </header>
 
-    <!-- Demo Mode Banner (Shown only if API_URL is unconfigured) -->
-    <div id="demo-banner" class="demo-banner hidden">
-      Demo Mode Active — Paste your Google Apps Script Web App URL into <code>app.js</code> (<code>CONFIG.API_URL</code>) for live Google Sheets sync.
-    </div>
+    <!-- Status / Connection Notice Banner -->
+    <div id="demo-banner" class="demo-banner hidden"></div>
 
     <!-- ===================================================================
          SCREEN 1: START SCREEN (STATION SELECTOR)
@@ -165,7 +163,7 @@
          SCREENS 3 & 4: VALET / PICKUP DOOR - NAME ENTRY
          =================================================================== -->
     <main id="screen-name-entry" class="screen screen-name-entry hidden">
-<!-- Zone A: Student Selector (Waiting, Other Station, Left the Building) -->
+      <!-- Zone A: Student Selector (Waiting, Other Station, Left the Building) -->
       <section class="ne-zone ne-waiting-zone">
         <div class="zone-toolbar">
           <div class="zone-title-row">
@@ -362,6 +360,11 @@
       </div>
     </div>
   </div>
+
+  <!-- Firebase Compat SDKs (App, Anonymous Auth, Realtime Database) -->
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js"></script>
 
   <script src="app.js"></script>
 </body>
